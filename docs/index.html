@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU w skryptach Blendera</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  /* Kierunek: ekran jako viewport 3D. Ciemne tlo "sceny", cieple biel tekstu,
+     jeden sygnalowy kolor (bursztyn) dla przeplywu CPU -> GPU i jeden zielony
+     fosforowy dla tego, co dzieje sie na karcie. Bez gradientow i cieni. */
+  :root {
+    --ink: #16130F;        /* tlo sceny */
+    --ink-2: #1F1B16;      /* blok kodu, tabela w tle */
+    --bone: #ECE6D8;       /* tekst */
+    --dim: #8D8577;        /* tekst drugorzedny */
+    --rule: #3A342B;       /* linie */
+    --amber: #FF8A1F;      /* CPU / dane / uwaga */
+    --phosphor: #8EF0C8;   /* GPU / obliczenia */
+
+    --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+    --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--bone); overflow: hidden; }
+  body { font-family: var(--sans); font-size: 19px; -webkit-font-smoothing: antialiased; }
+  ::selection { background: var(--amber); color: var(--ink); }
+  a { color: var(--amber); text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--phosphor); outline-offset: 3px; }
+
+  .deck { position: fixed; inset: 0; }
+
+  /* Kazdy slajd to "kadr" o stalej siatce. Tresc lezy w lewej kolumnie,
+     prawa zostaje na obraz/schemat. Wyrownanie: do lewej. */
+  .slide {
+    position: absolute; inset: 0; display: none;
+    padding: clamp(28px, 6vh, 64px) clamp(28px, 6vw, 96px) clamp(80px, 11vh, 104px);
+    overflow-y: auto;
+  }
+  .slide.active { display: grid; align-content: center; animation: in .4s cubic-bezier(.2,.7,.2,1); }
+  @keyframes in { from { opacity: 0; } to { opacity: 1; } }
+
+  .wrap { width: 100%; max-width: 1240px; margin: 0 auto; display: grid; gap: clamp(28px, 4.5vw, 56px);
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); align-items: center; }
+  .wrap.single { grid-template-columns: minmax(0, 1fr); }
+  .wrap.top { align-items: start; }
+
+  /* Typografia: szeryf dla wypowiedzi i nagłówkow, sans dla treści, mono tylko dla kodu. */
+  h1, h2 { font-family: var(--serif); font-weight: 400; margin: 0; letter-spacing: -0.01em; line-height: 1.02; }
+  h1 { font-size: clamp(3.4rem, 7vw, 6.2rem); }
+  h2 { font-size: clamp(2.2rem, min(4.6vw, 7vh), 4.2rem); }
+  h3 { font-family: var(--sans); font-weight: 600; font-size: 1.05rem; margin: 0 0 .5em; color: var(--bone); }
+  p { margin: 0 0 .9em; line-height: 1.6; max-width: 62ch; }
+  ul, ol { margin: 0; padding: 0; list-style: none; }
+  li { padding: clamp(.4em, 1.1vh, .75em) 0; border-top: 1px solid var(--rule); line-height: 1.5; max-width: 60ch; }
+  li:last-child { border-bottom: 1px solid var(--rule); }
+  .lead { font-family: var(--serif); font-size: clamp(1.5rem, min(2.6vw, 4.4vh), 2.3rem); line-height: 1.25; color: var(--bone); max-width: 30ch; }
+  .lead.xl { font-size: clamp(1.4rem, min(2.1vw, 3.6vh), 1.9rem); max-width: 34ch; }
+  .dim { color: var(--dim); }
+  .amber { color: var(--amber); }
+  .phosphor { color: var(--phosphor); }
+  .small { font-size: .9rem; }
+
+  code, .mono { font-family: var(--mono); font-size: .86em; }
+  code { color: var(--amber); }
+  pre {
+    margin: 0; padding: clamp(12px, 2.4vh, 22px) 24px; background: var(--ink-2); border-left: 2px solid var(--amber);
+    font-family: var(--mono); font-size: clamp(.7rem, min(.92vw, 1.9vh), .92rem); line-height: 1.55; overflow-x: auto; color: #D8D1C2;
+  }
+  pre code { color: inherit; font-size: 1em; }
+  .com { color: #6F6759; }
+  .kw { color: var(--amber); }
+  .str { color: var(--phosphor); }
+  .fn { color: var(--bone); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 1rem; }
+  th, td { text-align: left; vertical-align: top; padding: .85em .9em .85em 0; border-top: 1px solid var(--rule); }
+  th { font-weight: 500; color: var(--dim); font-size: .9rem; }
+  tr:last-child td { border-bottom: 1px solid var(--rule); }
+
+  /* Schematy: przeplyw danych i rozklad pracy. Linie i kwadraty, bez ozdob. */
+  .flow { display: flex; align-items: center; flex-wrap: wrap; gap: 0; margin: 8px 0 0; }
+  .node { border: 1px solid var(--rule); padding: 14px 18px; font-family: var(--mono); font-size: .9rem; min-width: 150px; }
+  .node.cpu { border-color: var(--amber); color: var(--amber); }
+  .node.gpu { border-color: var(--phosphor); color: var(--phosphor); }
+  .edge { flex: 1 1 36px; min-width: 36px; height: 1px; background: var(--dim); position: relative; }
+  .edge::after { content: ""; position: absolute; right: -1px; top: -4px; border: 4px solid transparent; border-left: 6px solid var(--dim); border-right: 0; }
+  .edge.label { font-family: var(--mono); font-size: .78rem; color: var(--dim); height: auto; background: none; display: flex; align-items: center; justify-content: center; }
+  .edge.label::after { display: none; }
+
+  /* Siatka kwadracikow: 40 "rdzeni". Lewa: jeden po drugim. Prawa: wszystkie naraz. */
+  .lanes { display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px; max-width: 420px; }
+  .lanes i { display: block; aspect-ratio: 1; background: var(--rule); }
+  .lanes.serial i.on { background: var(--amber); }
+  .lanes.parallel i { background: var(--phosphor); }
+
+  /* Pasek sekwencji krokow 00-06 - tu numery maja sens: to jest kolejnosc. */
+  .track { display: flex; gap: 6px; margin-bottom: clamp(12px, 3vh, 28px); }
+  .track span { font-family: var(--mono); font-size: .8rem; color: var(--dim); width: 34px; height: 26px; line-height: 26px; text-align: center; border: 1px solid var(--rule); }
+  .track span.done { color: var(--dim); border-color: var(--dim); }
+  .track span.now { color: var(--ink); background: var(--phosphor); border-color: var(--phosphor); }
+
+  .stat { font-family: var(--serif); font-size: clamp(4rem, 9vw, 7.5rem); line-height: .9; color: var(--phosphor); }
+  .stat-label { color: var(--dim); font-size: .95rem; margin-top: .6em; }
+
+  /* Hero */
+  .hero { position: absolute; inset: 0; }
+  #sim { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .hero-text { position: relative; z-index: 1; align-self: end; }
+  .hero-text .lead { margin-top: 1.1em; color: var(--bone); }
+  .hero-foot { margin-top: 2.2em; font-size: .92rem; color: var(--dim); }
+
+  /* Nawigacja */
+  .nav { position: fixed; left: 0; right: 0; bottom: 0; height: 64px; display: flex; align-items: center; gap: 18px;
+    padding: 0 clamp(20px, 4vw, 56px); background: var(--ink); border-top: 1px solid var(--rule); z-index: 5; }
+  .nav button { background: none; color: var(--bone); border: 0; padding: 8px 0; font: inherit; font-size: .95rem; cursor: pointer; }
+  .nav button:hover { color: var(--amber); }
+  .nav button:disabled { color: var(--rule); cursor: default; }
+  .counter { font-family: var(--mono); font-size: .85rem; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .hint { margin-left: auto; font-size: .82rem; color: var(--dim); }
+  .progress { position: absolute; left: 0; top: -1px; height: 2px; background: var(--amber); width: 0; transition: width .35s ease; }
+
+  @media (max-width: 900px) {
+    body { font-size: 17px; }
+    .slide { padding: 40px 22px 96px; }
+    .wrap { grid-template-columns: 1fr; gap: 32px; }
+    .hint { display: none; }
+    .lanes { max-width: 260px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .slide.active { animation: none; }
+    .progress { transition: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="deck" id="deck">
+
+  <!-- 1. Start -->
+  <section class="slide hero" data-title="Start">
+    <canvas id="sim" aria-hidden="true"></canvas>
+    <div class="wrap single" style="position:relative; z-index:1; height:100%; align-content:end;">
+      <div class="hero-text">
+        <h1>GPU w skryptach Blendera</h1>
+        <p class="lead">Od wąskiego gardła CPU do symulacji, która nigdy nie wraca do pamięci RAM.</p>
+        <p class="hero-foot">Zajęcia na podstawie przykładów 00 → 06. Każdy skrypt dokłada jedną nową ideę.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Teza -->
+  <section class="slide" data-title="Teza">
+    <div class="wrap top">
+      <div>
+        <p class="lead">CPU wgrywa dane raz.<br>GPU rysuje w każdej klatce.</p>
+        <p class="dim" style="margin-top:2em">To zdanie wraca przy każdym kroku. Zapamiętaj je.</p>
+      </div>
+      <div>
+        <h3>Kolejność zajęć</h3>
+        <ul>
+          <li><span class="mono dim">00</span>&nbsp;&nbsp;Koszt CPU, zmierzony</li>
+          <li><span class="mono dim">01</span>&nbsp;&nbsp;Rysowanie na GPU bez obiektów w scenie</li>
+          <li><span class="mono dim">02</span>&nbsp;&nbsp;Dane z siatki jako linie</li>
+          <li><span class="mono dim">03</span>&nbsp;&nbsp;Pierwszy własny shader GLSL</li>
+          <li><span class="mono dim">04</span>&nbsp;&nbsp;Raymarching SDF</li>
+          <li><span class="mono dim">05</span>&nbsp;&nbsp;Renderowanie do tekstury</li>
+          <li><span class="mono dim">06</span>&nbsp;&nbsp;Symulacja compute bez powrotu do RAM</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Dlaczego GPU -->
+  <section class="slide" data-title="Dlaczego GPU">
+    <div class="wrap">
+      <div>
+        <h2>Dlaczego w ogóle GPU?</h2>
+        <p style="margin-top:1.2em">Pętla w Pythonie przetwarza elementy jeden po drugim. Każdy element kosztuje czas interpretera.</p>
+        <p>Karta graficzna wykonuje ten sam program dla wielu elementów naraz.</p>
+        <p class="dim small" style="margin-top:1.6em">To nie jest magiczne przyspieszenie. Liczy się, gdzie leżą dane i ile ich przepływa między CPU a GPU.</p>
+      </div>
+      <div style="display:grid; gap:36px;">
+        <div>
+          <h3>Python na CPU</h3>
+          <div class="lanes serial" id="lanesA" aria-hidden="true"></div>
+        </div>
+        <div>
+          <h3>Karta graficzna</h3>
+          <div class="lanes parallel" id="lanesB" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Model -->
+  <section class="slide" data-title="Model">
+    <div class="wrap top">
+      <div>
+        <h2>Gdzie co się dzieje</h2>
+        <div class="flow" style="margin-top:1.8em">
+          <div class="node cpu">CPU<br><span class="small dim">raz</span></div>
+          <div class="edge label">upload</div>
+          <div class="node gpu">GPU<br><span class="small dim">co klatkę</span></div>
+        </div>
+        <p class="dim small" style="margin-top:1.6em">Python przygotowuje dane i wysyła je raz. Potem już tylko mówi, co narysować.</p>
+      </div>
+      <div>
+        <table>
+          <tr><th>Element</th><th>Przykład w API</th></tr>
+          <tr><td>Opis danych</td><td><code>batch_for_shader</code>, <code>GPUTexture</code>, <code>GPUOffScreen</code></td></tr>
+          <tr><td>Program GPU</td><td><code>from_builtin</code>, <code>GPUShaderCreateInfo</code></td></tr>
+          <tr><td>Hak rysowania</td><td><code>draw_handler_add</code>, <code>driver_namespace</code>, <code>bpy.app.timers</code></td></tr>
+        </table>
+        <p class="dim small" style="margin-top:1.2em">Każdy skrypt ma te trzy części. Warto je wskazywać za każdym razem.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. POST_VIEW / POST_PIXEL -->
+  <section class="slide" data-title="Przestrzenie rysowania">
+    <div class="wrap">
+      <div>
+        <h2>Świat 3D czy ekran?</h2>
+        <p style="margin-top:1.2em">Hak rysowania wybiera, gdzie trafia wynik.</p>
+        <table style="margin-top:1.4em">
+          <tr><th>Tryb</th><th>Gdzie</th><th>Przykład</th></tr>
+          <tr><td><code>POST_VIEW</code></td><td>Przestrzeń świata. Porusza się z kamerą.</td><td>Trójkąt w kroku 01, cząsteczki w kroku 06</td></tr>
+          <tr><td><code>POST_PIXEL</code></td><td>Przestrzeń ekranu. Stoi w miejscu.</td><td>Napisy licznika</td></tr>
+        </table>
+      </div>
+      <div>
+        <pre><code><span class="fn">handle</span> = bpy.types.SpaceView3D.<span class="fn">draw_handler_add</span>(
+    draw, (), <span class="str">'WINDOW'</span>, <span class="str">'POST_VIEW'</span>
+)
+<span class="com"># usuwanie: draw_handler_remove(handle, 'WINDOW')</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. API -->
+  <section class="slide" data-title="Narzędzia">
+    <div class="wrap single">
+      <div>
+        <h2>Czym rysujemy</h2>
+        <table style="margin-top:1.6em">
+          <tr><th>Narzędzie</th><th>Do czego</th></tr>
+          <tr><td><code>gpu.shader.from_builtin</code></td><td>Gotowe shadery: <code>UNIFORM_COLOR</code>, <code>POLYLINE_FLAT_COLOR</code>, <code>IMAGE</code></td></tr>
+          <tr><td><code>gpu.types.GPUShaderCreateInfo</code></td><td>Własny shader GLSL: wierzchołki, fragmenty, compute</td></tr>
+          <tr><td><code>batch_for_shader</code></td><td>Wysyła punkty lub trójkąty do GPU</td></tr>
+          <tr><td><code>gpu.types.GPUTexture</code></td><td>Tekstura do zapisu i odczytu</td></tr>
+          <tr><td><code>gpu.types.GPUOffScreen</code></td><td>Renderowanie do tekstury zamiast na ekran</td></tr>
+          <tr><td><code>gpu.compute.dispatch</code></td><td>Uruchamia obliczenia compute</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Krok 00 -->
+  <section class="slide" data-title="Krok 00">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="now">00</span><span>01</span><span>02</span><span>03</span><span>04</span><span>05</span><span>06</span></div>
+        <h2>Najpierw zmierz</h2>
+        <p style="margin-top:1.2em"><code>00_cpu_baseline.py</code> liczy 50 000 cząsteczek w czystym Pythonie. Nic nie rysuje.</p>
+        <ul style="margin-top:1.6em">
+          <li>Text Editor → Open → Run Script</li>
+          <li>Wynik: Window → Toggle System Console</li>
+          <li>Zapisz <span class="amber">ms na klatkę</span>. Ta liczba wróci w kroku 06.</li>
+        </ul>
+      </div>
+      <div>
+        <p class="dim small">Ćwiczenie</p>
+        <p class="lead xl">Zmień <code>PARTICLE_COUNT</code> na 5 000 i porównaj czas. Zależność jest mniej więcej liniowa.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. Krok 01 -->
+  <section class="slide" data-title="Krok 01">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="now">01</span><span>02</span><span>03</span><span>04</span><span>05</span><span>06</span></div>
+        <h2>Trójkąt bez obiektów</h2>
+        <p style="margin-top:1.2em">Trzy wierzchołki i gotowy shader. Nic nie trafia do Outlinera.</p>
+        <p class="dim small">Pytanie do sali: gdzie w Outlinerze jest ten trójkąt? Nigdzie. Istnieje tylko na ekranie.</p>
+      </div>
+      <div>
+<pre><code><span class="kw">import</span> bpy, gpu
+<span class="kw">from</span> gpu_extras.batch <span class="kw">import</span> batch_for_shader
+
+<span class="com"># 1. Dane: trzy wierzchołki, raz</span>
+coords = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+<span class="com"># 2. Program GPU: wbudowany shader</span>
+shader = gpu.shader.from_builtin(<span class="str">'UNIFORM_COLOR'</span>)
+batch = batch_for_shader(shader, <span class="str">'TRIS'</span>, {<span class="str">"pos"</span>: coords})
+
+<span class="com"># 3. Hak rysowania: wołany przy każdym odświeżeniu</span>
+<span class="kw">def</span> <span class="fn">draw</span>():
+    shader.bind()
+    shader.uniform_float(<span class="str">"color"</span>, (1, 0.5, 0, 1))
+    batch.draw(shader)
+
+bpy.types.SpaceView3D.draw_handler_add(draw, (), <span class="str">'WINDOW'</span>, <span class="str">'POST_VIEW'</span>)</code></pre>
+        <p class="dim small" style="margin-top:.8em">Uproszczenie do wykładu. Pełny plik: <code>01_hello_viewport.py</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. Krok 02 -->
+  <section class="slide" data-title="Krok 02">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="done">01</span><span class="now">02</span><span>03</span><span>04</span><span>05</span><span>06</span></div>
+        <h2>Dane z siatki</h2>
+        <ul style="margin-top:1.4em">
+          <li>Pozycje pochodzą z zewaluowanego mesha aktywnego obiektu.</li>
+          <li><code>matrix_world</code> przenosi je do świata raz, na CPU.</li>
+          <li>Batch powstaje raz. GPU rysuje go w każdej klatce.</li>
+          <li>Shader <code>POLYLINE_FLAT_COLOR</code>. Nadal bez własnego GLSL.</li>
+        </ul>
+      </div>
+      <div>
+        <p class="dim small">Do dyskusji</p>
+        <p class="lead xl">Dlaczego limit to 7 000 strzałek? Co by kosztowało 200 000 linii?</p>
+        <p class="dim small" style="margin-top:1.4em">Nakładka nie jest geometrią. Przełączenie X-ray jej nie usuwa.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10. Krok 03 -->
+  <section class="slide" data-title="Krok 03">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="done">01</span><span class="done">02</span><span class="now">03</span><span>04</span><span>05</span><span>06</span></div>
+        <h2>Pierwszy własny shader</h2>
+        <p style="margin-top:1.2em">Przepis na <code>GPUShaderCreateInfo</code> składa się z kroków, które w tym kroku pokazujemy po kolei:</p>
+        <ol style="margin-top:1em">
+          <li>interface</li>
+          <li>push_constant</li>
+          <li>vertex_in / vertex_out</li>
+          <li>fragment_out</li>
+          <li>vertex_source / fragment_source</li>
+        </ol>
+      </div>
+      <div>
+        <p class="lead xl">Vertex wykonuje się 4 razy. Fragment wykonuje się dla każdego piksela. CPU wysyła co klatkę tylko <code>time</code>.</p>
+        <p class="dim small" style="margin-top:1.4em">Na żywo: zmień <code>12.0 * r</code> na <code>30.0 * r</code> i uruchom skrypt ponownie.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 11. Krok 04 -->
+  <section class="slide" data-title="Krok 04">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="done">01</span><span class="done">02</span><span class="done">03</span><span class="now">04</span><span>05</span><span>06</span></div>
+        <h2>Raymarching</h2>
+        <p style="margin-top:1.2em">Ten sam szkielet Pythona co w kroku 03. Zmienia się tylko shader fragmentów.</p>
+        <ul style="margin-top:1.2em">
+          <li>Funkcja odległości (SDF) figury Mandelbulb.</li>
+          <li>Pętla 58 kroków marszu promienia.</li>
+          <li>Promień, który nic nie trafił, daje alfa = 0. Scena prześwituje.</li>
+        </ul>
+      </div>
+      <div>
+        <p class="lead xl">Zmniejsz okno viewportu. FPS wzrośnie, bo koszt rośnie z liczbą pikseli.</p>
+        <p class="dim small" style="margin-top:1.4em">To ograniczenie fill rate: koszt to piksele razy kroki.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 12. Krok 05 -->
+  <section class="slide" data-title="Krok 05">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="done">01</span><span class="done">02</span><span class="done">03</span><span class="done">04</span><span class="now">05</span><span>06</span></div>
+        <h2>Kompozycja bez odczytu</h2>
+        <p style="margin-top:1.2em">Pierwsza passa renderuje do tekstury poza ekranem. Druga rysuje ją jako obraz w rogu.</p>
+        <p class="dim small">Guard <code>rendered_tick</code>: renderujemy raz na tick, wyświetlamy przy każdym odświeżeniu.</p>
+      </div>
+      <div>
+        <div class="flow" style="flex-direction:column; align-items:stretch; gap:14px;">
+          <div class="node" style="min-width:0">GPUOffScreen &nbsp;·&nbsp; bind()</div>
+          <div class="edge" style="flex:none; width:1px; height:24px; margin-left:40px;"></div>
+          <div class="node" style="min-width:0">tekstura</div>
+          <div class="edge" style="flex:none; width:1px; height:24px; margin-left:40px;"></div>
+          <div class="node" style="min-width:0; color:var(--phosphor); border-color:var(--phosphor)">shader IMAGE w rogu viewportu</div>
+        </div>
+        <p class="dim small" style="margin-top:1.4em">Brak <code>read_pixels</code>. Tekstura jest uchwytem między przebiegami.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 13. Krok 06 idea -->
+  <section class="slide" data-title="Krok 06">
+    <div class="wrap single">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="done">01</span><span class="done">02</span><span class="done">03</span><span class="done">04</span><span class="done">05</span><span class="now">06</span></div>
+        <h2>Symulacja bez powrotu do RAM</h2>
+        <div class="flow" style="margin-top:2em">
+          <div class="node cpu">CPU<br><span class="small dim">stan startowy, raz</span></div>
+          <div class="edge"></div>
+          <div class="node gpu">compute<br><span class="small dim">liczy nowy stan</span></div>
+          <div class="edge"></div>
+          <div class="node gpu">tekstura<br><span class="small dim">RGBA32F</span></div>
+          <div class="edge"></div>
+          <div class="node gpu">vertex<br><span class="small dim">texelFetch</span></div>
+        </div>
+        <p style="margin-top:2em; max-width:62ch">Dwie tekstury zamieniają się rolami co krok: to ping-pong. Python mówi tylko „krok” i „rysuj”.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 14. Krok 06 kod -->
+  <section class="slide" data-title="Krok 06 kod">
+    <div class="wrap">
+      <div>
+        <div class="track" aria-hidden="true"><span class="done">00</span><span class="done">01</span><span class="done">02</span><span class="done">03</span><span class="done">04</span><span class="done">05</span><span class="now">06</span></div>
+        <h2>Compute i dispatch</h2>
+        <p style="margin-top:1.2em">Rozmiar: 320 × 320 = <span class="phosphor">102 400</span> cząsteczek, po jednej na piksel tekstury stanu.</p>
+        <p class="dim small">Dispatch leży w handlerze rysowania, bo tylko tam jest aktywny kontekst GPU.</p>
+      </div>
+      <div>
+<pre><code><span class="com"># Konfiguracja shadera compute</span>
+info.push_constant(<span class="str">"FLOAT"</span>, <span class="str">"delta_time"</span>)
+info.image(0, <span class="str">"RGBA32F"</span>, <span class="str">"FLOAT_2D"</span>, <span class="str">"state_in"</span>,  qualifiers={<span class="str">"READ"</span>})
+info.image(1, <span class="str">"RGBA32F"</span>, <span class="str">"FLOAT_2D"</span>, <span class="str">"state_out"</span>, qualifiers={<span class="str">"WRITE"</span>})
+info.local_group_size(16, 16, 1)
+
+<span class="com"># Jeden krok fizyki na tick</span>
+compute.bind()
+compute.image(<span class="str">"state_in"</span>,  textures[src])
+compute.image(<span class="str">"state_out"</span>, textures[dst])
+gpu.compute.dispatch(compute, 20, 20, 1)  <span class="com"># 20×20 grup × 16×16 = 320×320</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 15. Porownanie -->
+  <section class="slide" data-title="Porównanie">
+    <div class="wrap">
+      <div>
+        <h2>Wróć do liczby z kroku 00</h2>
+        <p style="margin-top:1.2em">Ta sama idea fizyki, teraz wektorowo na GPU. Pozycje nie wracają do RAM.</p>
+      </div>
+      <div>
+        <table>
+          <tr><th></th><th>Cząsteczki</th><th>Gdzie liczone</th></tr>
+          <tr><td>00, CPU</td><td>50 000</td><td>Python, ms na klatkę z Twojej konsoli</td></tr>
+          <tr><td>06, GPU</td><td class="phosphor">102 400</td><td>Compute, bez odczytu do RAM</td></tr>
+        </table>
+        <p class="lead xl" style="margin-top:1.4em">Zmierz na swoim sprzęcie. Nie ma gwarantowanego FPS.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 16. Ograniczenia -->
+  <section class="slide" data-title="Ograniczenia">
+    <div class="wrap">
+      <div>
+        <h2>Czego nie obiecujemy</h2>
+      </div>
+      <div>
+        <ul>
+          <li><b>Liczba cząsteczek to nie FPS.</b> Wynik zależy od karty, sterownika, rozdzielczości i backendu.</li>
+          <li><b>Compute nie działa wszędzie.</b> Wymaga nowego Blendera i <code>gpu.compute</code>. Bez tego 06 zgłosi błąd, a kroki 00–05 działają dalej.</li>
+          <li><b>Brak SSBO w publicznym API.</b> Używamy dwóch tekstur RGBA32F.</li>
+          <li><b>Dane startowe</b> trafiają na GPU raz. Potem już nie wracają.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 17. Backendy -->
+  <section class="slide" data-title="Backendy">
+    <div class="wrap">
+      <div>
+        <h2>Ten sam skrypt, inny backend</h2>
+        <p style="margin-top:1.2em">Nowsze wersje Blendera nie mają OpenGL. Zwykle dostępne są Vulkan i, na macOS, Metal.</p>
+        <p class="dim small">Dostępne opcje sprawdź poleceniem <code>blender --help</code>. Nazwy flag zależą od wersji.</p>
+      </div>
+      <div>
+<pre><code>blender --gpu-backend vulkan</code></pre>
+        <p class="dim small" style="margin-top:1.2em">Uruchom dwie instancje z tym samym skryptem i tym samym rozmiarem viewportu. Porównaj wrażenie i statystyki Blendera.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 18. Zadania -->
+  <section class="slide" data-title="Zadania">
+    <div class="wrap single">
+      <div>
+        <h2>Ćwiczenia domowe</h2>
+        <ol style="margin-top:1.6em; counter-reset:ex;">
+          <li>W kroku 01 narysuj czworokąt i zmieniaj jego kolor w każdej klatce.</li>
+          <li>W kroku 02 koloruj strzałki według składowej Y normalnej zamiast Z.</li>
+          <li>W kroku 03 dodaj drugie, poruszające się centrum pierścieni (przesunięcie <code>sin(time)</code>).</li>
+          <li>W kroku 05 podwój rozmiar offscreen. Co się zmienia, a co zostaje?</li>
+          <li>W kroku 06 zmniejsz <code>_SIZE</code> do 160 i porównaj koszt tyku z krzywą z kroku 00.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- 19. Podsumowanie -->
+  <section class="slide" data-title="Podsumowanie">
+    <div class="wrap top">
+      <div>
+        <p class="lead">CPU wgrywa dane raz.<br>GPU rysuje w każdej klatce.</p>
+      </div>
+      <div>
+        <h3>Schemat każdego skryptu</h3>
+        <ol>
+          <li>Opisz dane: batch, tekstura, offscreen.</li>
+          <li>Wybierz program GPU: wbudowany albo własny GLSL.</li>
+          <li>Zarejestruj hak rysowania i zadbaj o sprzątanie.</li>
+        </ol>
+        <p class="dim small" style="margin-top:1.6em">Pliki: <code>00_cpu_baseline.py</code> do <code>06_compute_particle_flow.py</code>. Opis w <code>LECTURE.md</code>. Zatrzymanie: <code>99_stop_showcase.py</code>.</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<nav class="nav" aria-label="Nawigacja po slajdach">
+  <button id="prev" type="button">Wstecz</button>
+  <span class="counter" id="counter"></span>
+  <button id="next" type="button">Dalej</button>
+  <span class="hint">Strzałki lub spacja. H wraca na początek.</span>
+  <div class="progress" id="progress"></div>
+</nav>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var counter = document.getElementById('counter');
+  var progress = document.getElementById('progress');
+  var prev = document.getElementById('prev');
+  var next = document.getElementById('next');
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var index = 0;
+
+  function clamp(i) { return Math.max(0, Math.min(slides.length - 1, i)); }
+
+  function show(i, updateHash) {
+    index = clamp(i);
+    slides.forEach(function (s, k) { s.classList.toggle('active', k === index); });
+    slides[index].scrollTop = 0;
+    counter.textContent = String(index + 1).padStart(2, '0') + ' / ' + slides.length;
+    progress.style.width = ((index + 1) / slides.length * 100) + '%';
+    prev.disabled = index === 0;
+    next.disabled = index === slides.length - 1;
+    if (updateHash !== false) history.replaceState(null, '', '#' + (index + 1));
+    if (window.__simSetActive) window.__simSetActive(index === 0);
+  }
+
+  function fromHash() {
+    var n = parseInt(location.hash.slice(1), 10);
+    return isNaN(n) ? 0 : n - 1;
+  }
+
+  prev.addEventListener('click', function () { show(index - 1); });
+  next.addEventListener('click', function () { show(index + 1); });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    switch (e.key) {
+      case 'ArrowRight': case 'PageDown': case ' ':
+        e.preventDefault(); show(index + 1); break;
+      case 'ArrowLeft': case 'PageUp':
+        e.preventDefault(); show(index - 1); break;
+      case 'Home': case 'h': case 'H': show(0); break;
+      case 'End': show(slides.length - 1); break;
+    }
+  });
+
+  var touchX = null;
+  document.addEventListener('touchstart', function (e) { touchX = e.touches[0].clientX; }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (touchX === null) return;
+    var dx = e.changedTouches[0].clientX - touchX;
+    if (Math.abs(dx) > 50) show(index + (dx < 0 ? 1 : -1));
+    touchX = null;
+  });
+
+  window.addEventListener('hashchange', function () { show(fromHash(), false); });
+
+  /* Siatka "rdzeni" na slajdzie 3: jeden po drugim vs wszystkie naraz. */
+  function fillLanes(id, n) {
+    var el = document.getElementById(id);
+    for (var k = 0; k < n; k++) el.appendChild(document.createElement('i'));
+    return el;
+  }
+  var a = fillLanes('lanesA', 40), b = fillLanes('lanesB', 40);
+  var cells = a.children;
+  var t = 0;
+  setInterval(function () {
+    if (slides[2] && !slides[2].classList.contains('active')) return;
+    for (var k = 0; k < cells.length; k++) cells[k].classList.toggle('on', k === (t % cells.length));
+    t++;
+  }, 90);
+  if (reduce) { for (var k = 0; k < cells.length; k++) cells[k].classList.add('on'); }
+  void b;
+
+  /* Hero: symulacja cząsteczek w stylu kroku 00/06, rysowana na canvasie. */
+  var canvas = document.getElementById('sim');
+  var ctx = canvas.getContext('2d');
+  var W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
+  var N = 1600, P = [], active = false, raf = 0;
+  var golden = 2.399963229728653;
+
+  function resize() {
+    W = canvas.clientWidth; H = canvas.clientHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+
+  function seed() {
+    P = [];
+    for (var i = 0; i < N; i++) {
+      var r = 0.92 * Math.sqrt((i + 0.5) / N);
+      var ang = i * golden;
+      P.push([r * Math.cos(ang), r * Math.sin(ang), -0.16 * Math.sin(ang), 0.16 * Math.cos(ang)]);
+    }
+  }
+
+  function step(dt) {
+    var B = 1.25;
+    for (var i = 0; i < N; i++) {
+      var p = P[i];
+      var x = p[0], y = p[1], vx = p[2], vy = p[3];
+      var inv = 1 / Math.sqrt(x * x + y * y + 0.05);
+      var ax = -y * inv * 0.45 - x * 0.08 - vx * 0.12;
+      var ay =  x * inv * 0.45 - y * 0.08 - vy * 0.12;
+      vx += ax * dt; vy += ay * dt;
+      x += vx * dt; y += vy * dt;
+      if (x < -B || x > B) { x = Math.max(-B, Math.min(B, x)); vx = -vx; }
+      if (y < -B || y > B) { y = Math.max(-B, Math.min(B, y)); vy = -vy; }
+      p[0] = x; p[1] = y; p[2] = vx; p[3] = vy;
+    }
+  }
+
+  function draw() {
+    ctx.fillStyle = '#16130F';
+    ctx.fillRect(0, 0, W, H);
+    var s = Math.min(W, H) * 0.42;
+    var cx = W * 0.68, cy = H * 0.46;
+    for (var i = 0; i < N; i++) {
+      var p = P[i];
+      var sp = Math.min(1, Math.hypot(p[2], p[3]) * 3.2);
+      // bursztyn -> fosfor zaleznie od predkosci
+      var r = Math.round(255 + (142 - 255) * sp);
+      var g = Math.round(138 + (240 - 138) * sp);
+      var b = Math.round(31 + (200 - 31) * sp);
+      ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',0.85)';
+      ctx.fillRect(cx + p[0] * s - 0.9, cy + p[1] * s - 0.9, 1.8, 1.8);
+    }
+  }
+
+  function loop() {
+    if (!active) return;
+    step(1 / 60);
+    draw();
+    raf = requestAnimationFrame(loop);
+  }
+
+  window.__simSetActive = function (on) {
+    if (on === active) return;
+    active = on;
+    if (!on) { cancelAnimationFrame(raf); return; }
+    if (reduce) { draw(); return; }
+    loop();
+  };
+
+  resize(); seed(); draw();
+  window.addEventListener('resize', function () { resize(); draw(); });
+
+  show(fromHash());
+})();
+</script>
+</body>
+</html>
